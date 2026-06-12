@@ -52,6 +52,7 @@ pub use validation::stateless_validation_with_trie;
 pub use validation::stateless_validation_recovered;
 #[doc(inline)]
 pub use validation::stateless_validation_recovered_with_trie;
+pub use validation::stateless_validation_recovered_with_pair_roots;
 
 /// Implementation of stateless validation
 pub mod validation;

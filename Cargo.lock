@@ -5589,6 +5589,7 @@ name = "stateless"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus",
+ "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",
  "alloy-rlp",
@@ -5601,6 +5602,7 @@ dependencies = [
  "reth-primitives-traits",
  "reth-trie-common",
  "revm-bytecode",
+ "revm-database",
  "revm-database-interface",
  "revm-state",
  "serde",

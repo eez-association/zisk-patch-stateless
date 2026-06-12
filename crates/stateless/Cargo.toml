@@ -33,7 +33,9 @@ reth-consensus.workspace = true
 
 # revm
 revm-bytecode.workspace = true
+revm-database.workspace = true
 revm-database-interface.workspace = true
+alloy-evm.workspace = true
 revm-state.workspace = true
 
 # misc
