@@ -13,7 +13,8 @@ use alloc::{
 };
 use alloy_consensus::{BlockHeader, Header};
 use alloy_eips::eip7928::BlockAccessList;
-use alloy_primitives::{B256, keccak256};
+use alloy_evm::{Evm, block::BlockExecutor};
+use alloy_primitives::{Address, B256, Log, address, b256, keccak256};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_consensus::ConsensusError;
 use reth_consensus::{Consensus, HeaderValidator};
@@ -23,10 +24,9 @@ use reth_evm::{
     ConfigureEvm,
     execute::{BlockExecutionOutput, Executor},
 };
-use alloy_evm::{Evm, block::BlockExecutor};
-use revm_database::{State, states::bundle_state::BundleRetention};
 use reth_primitives_traits::{RecoveredBlock, SealedHeader};
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
+use revm_database::{State, states::bundle_state::BundleRetention};
 use tries::{StatelessTrie, StatelessTrieError, default::StatelessSparseTrie};
 
 /// BLOCKHASH ancestor lookup window limit per EVM (number of most recent blocks accessible).
@@ -138,6 +138,37 @@ pub struct StatelessValidationOutput {
     pub execution_output: BlockExecutionOutput<EthereumReceipt>,
     /// Block access list produced during execution, if available.
     pub block_access_list: Option<BlockAccessList>,
+}
+
+/// Re-executed facts returned by the tx-by-tx EEZ validation path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairRootValidationFacts {
+    /// Hash of the validated block.
+    pub block_hash: B256,
+    /// Cumulative post-state root after each transaction.
+    pub tx_roots: Vec<B256>,
+    /// Per-transaction receipt success statuses.
+    pub tx_statuses: Vec<bool>,
+    /// `CrossChainCallExecuted` topic1 hashes observed in receipt/log order.
+    pub outbound_call_hashes: Vec<B256>,
+}
+
+/// The EEZL2 predeploy that emits outbound `CrossChainCallExecuted` logs.
+const EEZL2_ADDR: Address = address!("4200000000000000000000000000000000000007");
+
+/// Topic0 for `CrossChainCallExecuted(bytes32,address,address,bytes,uint256)`.
+const CROSS_CHAIN_CALL_EXECUTED_TOPIC0: B256 =
+    b256!("ad4275800b3b34f59dea39a4bd58ae171a852e3555a2ed1a6f9bad83eb6fb598");
+
+fn observed_outbound_call_hash_from_log(log: &Log) -> Option<B256> {
+    if log.address != EEZL2_ADDR {
+        return None;
+    }
+    let topics = log.topics();
+    if topics.first().copied() != Some(CROSS_CHAIN_CALL_EXECUTED_TOPIC0) {
+        return None;
+    }
+    topics.get(1).copied()
 }
 
 /// Performs stateless validation of a block using the provided witness data.
@@ -299,7 +330,7 @@ pub fn stateless_validation_recovered_with_pair_roots<T, ChainSpec, E>(
     witness: ExecutionWitness,
     chain_spec: Arc<ChainSpec>,
     evm_config: E,
-) -> Result<(B256, Vec<B256>, Vec<bool>), StatelessValidationError>
+) -> Result<PairRootValidationFacts, StatelessValidationError>
 where
     T: StatelessTrie,
     ChainSpec: Send + Sync + EthChainSpec<Header = Header> + EthereumHardforks + Debug,
@@ -405,18 +436,30 @@ where
     // every calldata-derived gate vacuously (the builder refuses to seal
     // one, but a malicious builder might not).
     let tx_statuses: Vec<bool> = result.receipts.iter().map(|r| r.success).collect();
+    let outbound_call_hashes: Vec<B256> = result
+        .receipts
+        .iter()
+        .flat_map(|r| r.logs.iter())
+        .filter_map(observed_outbound_call_hash_from_log)
+        .collect();
 
     // SOUNDNESS GUARD: trust mid-snapshots only when post-execution is a no-op.
-    let withdrawals_empty = sealed
-        .body()
-        .withdrawals
-        .as_ref()
-        .map_or(true, |w| w.is_empty());
+    let withdrawals_empty = sealed.body().withdrawals.as_ref().map_or(true, |w| w.is_empty());
     if !result.requests.is_empty() || !withdrawals_empty {
-        return Ok((current_block.hash_slow(), Vec::new(), tx_statuses));
+        return Ok(PairRootValidationFacts {
+            block_hash: current_block.hash_slow(),
+            tx_roots: Vec::new(),
+            tx_statuses,
+            outbound_call_hashes,
+        });
     }
 
-    Ok((current_block.hash_slow(), tx_roots, tx_statuses))
+    Ok(PairRootValidationFacts {
+        block_hash: current_block.hash_slow(),
+        tx_roots,
+        tx_statuses,
+        outbound_call_hashes,
+    })
 }
 
 fn validate_block_consensus<ChainSpec>(
